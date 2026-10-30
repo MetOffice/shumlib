@@ -673,6 +673,7 @@ IMPLICIT NONE
 
 LOGICAL(KIND=C_BOOL) :: test_ret
 INTEGER(KIND=C_INT64_T) :: lock
+INTEGER :: team_size
 
 lock = -1
 
@@ -682,12 +683,19 @@ CALL assert_true(test_ret, "Did not generate single lock succesfully")
 CALL assert_true(LOGICAL(lock>0,KIND=C_BOOL),                                  &
                "Did not generate single lock succesfully [invalid lock number]")
 
+team_size = 3
 !$ CALL omp_set_num_threads(3)
-!$OMP PARALLEL DEFAULT(NONE) SHARED(lock) REDUCTION(.AND.:test_ret)
+!$OMP PARALLEL DEFAULT(NONE) SHARED(lock, team_size)                         &
+!$OMP REDUCTION(.AND.:test_ret)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$OMP BARRIER
 
-CALL c_test_release_pending_locks(test_ret,lock)
+IF (team_size >= 3) CALL c_test_release_pending_locks(test_ret,lock)
 
 !$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, 3)
 
 CALL assert_true(test_ret,                                                     &
                 "Did not handle/detect release of a lock with pending requests")
@@ -733,6 +741,7 @@ END SUBROUTINE test_unlock
 
 !$ LOGICAL(KIND=C_BOOL) :: test_ret
 !$ INTEGER(KIND=C_INT64_T) :: lock
+!$ INTEGER :: team_size
 
 !$ lock = -1
 
@@ -744,9 +753,14 @@ END SUBROUTINE test_unlock
 !$             "Did not generate single lock succesfully [invalid lock number]")
 
 !$ CALL omp_set_num_threads(2)
-!$OMP PARALLEL DEFAULT(NONE) SHARED(lock) REDUCTION(.AND.:test_ret)
-!$ CALL c_test_unlock_foreign(test_ret, lock)
+!$OMP PARALLEL DEFAULT(NONE) SHARED(lock, team_size)                         &
+!$OMP REDUCTION(.AND.:test_ret)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$ IF (omp_get_num_threads() >= 2) CALL c_test_unlock_foreign(test_ret, lock)
 !$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, 2)
 !$ CALL assert_true(test_ret,                                                  &
 !$          "Did not correctly handle unlocking a lock owner by another thread")
 
@@ -760,6 +774,7 @@ END SUBROUTINE test_unlock
 
 !$ LOGICAL(KIND=C_BOOL) :: test_ret
 !$ INTEGER(KIND=C_INT64_T) :: lock
+!$ INTEGER :: team_size
 
 !$ CALL set_case_name("test_lock_blocking")
 
@@ -769,9 +784,14 @@ END SUBROUTINE test_unlock
 !$             "Did not generate single lock succesfully [invalid lock number]")
 
 !$ CALL omp_set_num_threads(3)
-!$OMP PARALLEL DEFAULT(NONE) SHARED(lock) REDUCTION(.AND.:test_ret)
-!$ CALL c_test_lock_blocking(test_ret, lock)
+!$OMP PARALLEL DEFAULT(NONE) SHARED(lock, team_size)                         &
+!$OMP REDUCTION(.AND.:test_ret)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$ IF (omp_get_num_threads() >= 3) CALL c_test_lock_blocking(test_ret, lock)
 !$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, 3)
 !$ CALL assert_true(test_ret,"Set locks did not correctly block another thread")
 
 !$ END SUBROUTINE test_lock_blocking
@@ -784,6 +804,7 @@ END SUBROUTINE test_unlock
 
 !$ LOGICAL(KIND=C_BOOL) :: test_ret
 !$ INTEGER(KIND=C_INT64_T) :: lock
+!$ INTEGER :: team_size
 
 !$ CALL set_case_name("test_lockqueue_multi")
 
@@ -793,9 +814,14 @@ END SUBROUTINE test_unlock
 !$             "Did not generate single lock succesfully [invalid lock number]")
 
 !$ CALL omp_set_num_threads(3)
-!$OMP PARALLEL DEFAULT(NONE) SHARED(lock) REDUCTION(.AND.:test_ret)
-!$ CALL c_test_lockqueue_multi(test_ret, lock)
+!$OMP PARALLEL DEFAULT(NONE) SHARED(lock, team_size)                         &
+!$OMP REDUCTION(.AND.:test_ret)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$ IF (omp_get_num_threads() >= 3) CALL c_test_lockqueue_multi(test_ret, lock)
 !$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, 3)
 !$ CALL assert_true(test_ret, "Set locks did not queue correctly")
 
 !$ END SUBROUTINE test_lockqueue_multi
@@ -808,6 +834,7 @@ END SUBROUTINE test_unlock
 
 !$ LOGICAL(KIND=C_BOOL) :: test_ret
 !$ INTEGER(KIND=C_INT64_T) :: lock
+!$ INTEGER :: team_size
 
 !$ CALL set_case_name("test_testlock_nonblocking")
 
@@ -817,13 +844,39 @@ END SUBROUTINE test_unlock
 !$             "Did not generate single lock succesfully [invalid lock number]")
 
 !$ CALL omp_set_num_threads(3)
-!$OMP PARALLEL DEFAULT(NONE) SHARED(lock) REDUCTION(.AND.:test_ret)
-!$ CALL c_test_testlock_nonblocking(test_ret, lock)
+!$OMP PARALLEL DEFAULT(NONE) SHARED(lock, team_size)                         &
+!$OMP REDUCTION(.AND.:test_ret)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$ IF (omp_get_num_threads() >= 3)                                             &
+!$   CALL c_test_testlock_nonblocking(test_ret, lock)
 !$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, 3)
 !$ CALL assert_true(test_ret,"Set locks did not correctly block another thread")
 
 !$ END SUBROUTINE test_testlock_nonblocking
 
+
+!------------------------------------------------------------------------------!
+
+! The multi-threaded C tests spin until specific thread IDs act, so they
+! would hang forever if the runtime gave a smaller team than requested (e.g.
+! OMP_THREAD_LIMIT, nesting); callers skip them and fail here instead.
+
+!$ SUBROUTINE assert_team_size(team_size, required)
+
+!$ IMPLICIT NONE
+
+!$ INTEGER, INTENT(IN) :: team_size
+!$ INTEGER, INTENT(IN) :: required
+!$ CHARACTER(LEN=80) :: message
+
+!$ WRITE(message, "(A,I0,A,I0)") "Test needs an OpenMP team of ", required,    &
+!$                               " threads, got ", team_size
+!$ CALL assert_true(LOGICAL(team_size >= required, KIND=C_BOOL), TRIM(message))
+
+!$ END SUBROUTINE assert_team_size
 
 !------------------------------------------------------------------------------!
 
