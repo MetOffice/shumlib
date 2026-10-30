@@ -58,6 +58,7 @@ typedef struct DISPATCH_PACK {
   int64_t iend;
   int64_t incr;
   int64_t threads;
+  int64_t team;
   size_t exp_iter;
   size_t *act_iter;
   size_t tot_act_iter;
@@ -1135,6 +1136,7 @@ void c_test_startOMPparallel(bool *test_ret, int64_t *threads)
 
   pack.test_ret = 0;
   pack.threads = *threads;
+  pack.team = 1;
 
   f_shum_startOMPparallel((void **)&pack_ptr,
                           &OMPparallel_dispatch);
@@ -1162,6 +1164,7 @@ void c_test_startOMPparallelfor(bool *test_ret, int64_t *in_istart,
   pack.iend = *in_iend;
   pack.incr = *in_incr;
   pack.threads = *threads;
+  pack.team = 1;
 
   pack.exp_iter = 0;
   pack.tot_act_iter = 0;
@@ -1185,8 +1188,10 @@ void c_test_startOMPparallelfor(bool *test_ret, int64_t *in_istart,
                              in_iend,
                              in_incr);
 
-  /* Check the thread division was balanced */
-  for(i = 1; i < *threads; i++)
+  /* Check the thread division was balanced across the team we actually got,
+   * which may be smaller than requested (e.g. OMP_THREAD_LIMIT)
+   */
+  for(i = 1; i < pack.team; i++)
   {
     if (pack.act_iter[0] - pack.act_iter[i] > 1)
     {
@@ -1200,7 +1205,7 @@ void c_test_startOMPparallelfor(bool *test_ret, int64_t *in_istart,
 
   /* Check the sum of local iteration counts is the total count */
 
-  for(i = 0; i < *threads; i++)
+  for(i = 0; i < pack.team; i++)
   {
     pack.tot_act_iter += pack.act_iter[i];
   }
@@ -1256,9 +1261,14 @@ static void OMPparallel_dispatch(void **const shareptr)
 {
   dispatch_pack *pack = (dispatch_pack *)*shareptr;
 
-  /* Check we have a parallel region */
+  /* Check we have a parallel region; a team of one is not an active one */
 
-  pack->test_ret = f_shum_inPar() || (pack->threads == 1);
+  if (f_shum_threadID() == 0)
+  {
+    pack->team = f_shum_numThreads();
+  }
+
+  pack->test_ret = f_shum_inPar() || (f_shum_numThreads() == 1);
 }
 
 /******************************************************************************/
@@ -1288,7 +1298,7 @@ static void OMPparallelfor_dispatch(void **const shareptr,
        * This may be on purpose (to cause zero iterations on this thread) if
        * there are more threads than iterations.
        */
-      if ((*iend-*istart) > pack->threads && pack->exp_iter != 0)
+      if ((*iend-*istart) > f_shum_numThreads() && pack->exp_iter != 0)
       {
         pack->test_ret = 0;
       }
@@ -1302,7 +1312,7 @@ static void OMPparallelfor_dispatch(void **const shareptr,
        * This may be on purpose (to cause zero iterations on this thread) if
        * there are more threads than iterations.
        */
-      if ((*iend-*istart) > pack->threads && pack->exp_iter != 0)
+      if ((*iend-*istart) > f_shum_numThreads() && pack->exp_iter != 0)
       {
        pack->test_ret = 0;
       }

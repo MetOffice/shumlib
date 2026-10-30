@@ -860,9 +860,11 @@ END SUBROUTINE test_unlock
 
 !------------------------------------------------------------------------------!
 
-! The multi-threaded C tests spin until specific thread IDs act, so they
-! would hang forever if the runtime gave a smaller team than requested (e.g.
-! OMP_THREAD_LIMIT, nesting); callers skip them and fail here instead.
+! omp_set_num_threads only requests a team size; the runtime may give fewer
+! threads (e.g. OMP_THREAD_LIMIT, nesting). Tests that depend on the exact
+! team skip their checks in that case and fail here instead: the multi-
+! threaded C lock tests would otherwise spin forever waiting for a thread ID
+! that doesn't exist.
 
 !$ SUBROUTINE assert_team_size(team_size, required)
 
@@ -1043,6 +1045,7 @@ IMPLICIT NONE
 
 LOGICAL(KIND=C_BOOL) :: test_ret
 !$ LOGICAL :: working
+!$ INTEGER :: team_size
 INTEGER(KIND=C_INT64_T) :: par
 
 par = -1
@@ -1061,15 +1064,22 @@ CALL assert_true(test_ret, "c_shum_inPar() detected a false parallel region")
 !$OMP END PARALLEL
 !$ CALL assert_true(test_ret, "Did not succesfully call c_shum_inPar()")
 
-!$OMP PARALLEL DEFAULT(NONE) PRIVATE(par, working) REDUCTION(.AND.:test_ret)
-!$ par = -1
-!$ CALL c_test_inpar(test_ret,par)
-!$ working = (par == 1)
-!$ IF (working .NEQV. omp_in_parallel()) THEN
-!$   working = .FALSE.
+!$OMP PARALLEL DEFAULT(NONE) SHARED(team_size) PRIVATE(par, working)         &
+!$OMP REDUCTION(.AND.:test_ret)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$ IF (omp_get_num_threads() >= 2) THEN
+!$   par = -1
+!$   CALL c_test_inpar(test_ret,par)
+!$   working = (par == 1)
+!$   IF (working .NEQV. omp_in_parallel()) THEN
+!$     working = .FALSE.
+!$   END IF
+!$   test_ret = working
 !$ END IF
-!$ test_ret = working
 !$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, 2)
 !$ CALL assert_true(test_ret, "c_shum_inPar() did not detect a parallel region")
 
 END SUBROUTINE test_inpar
@@ -1084,6 +1094,7 @@ LOGICAL(KIND=C_BOOL) :: test_ret
 INTEGER(KIND=C_INT64_T) :: tid
 
 !$ INTEGER :: i
+!$ INTEGER :: team_size
 
 tid = -1
 
@@ -1095,14 +1106,22 @@ test_ret = (tid == 0)
 CALL assert_true(test_ret, "Thread ID not zero outside parallel region")
 
 !$ CALL omp_set_num_threads(3)
-!$OMP PARALLEL DO SCHEDULE(static, 1) DEFAULT(NONE) PRIVATE(tid, i)            &
+!$OMP PARALLEL DEFAULT(NONE) SHARED(team_size) PRIVATE(tid, i)                &
 !$OMP REDUCTION(.AND.:test_ret)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$OMP DO SCHEDULE(static, 1)
 !$ DO i=0,2
-!$ CALL c_test_threadid(test_ret,tid)
-!$ IF (tid/=i) test_ret = .FALSE.
-!$ IF (tid/=omp_get_thread_num()) test_ret = .FALSE.
+!$ IF (omp_get_num_threads() >= 3) THEN
+!$   CALL c_test_threadid(test_ret,tid)
+!$   IF (tid/=i) test_ret = .FALSE.
+!$   IF (tid/=omp_get_thread_num()) test_ret = .FALSE.
+!$ END IF
 !$ END DO
-!$OMP END PARALLEL DO
+!$OMP END DO
+!$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, 3)
 !$ CALL assert_true(test_ret, "Thread IDs not calculated correctly" //         &
 !$                            " in parallel region")
 
@@ -1142,6 +1161,7 @@ INTEGER, PARAMETER :: max_threads = 3
 
 LOGICAL(KIND=C_BOOL) :: test_ret, test_ret_arr(max_threads)
 INTEGER(KIND=C_INT64_T) :: shared1(max_threads), tid
+INTEGER :: team_size
 
 CALL set_case_name("test_threadbarrier")
 
@@ -1149,20 +1169,26 @@ shared1 = 0
 test_ret = .FALSE.
 test_ret_arr = .FALSE.
 tid = 1
+team_size = max_threads
 
 !$ CALL omp_set_num_threads(max_threads)
-!$OMP PARALLEL DEFAULT(NONE) SHARED(shared1,test_ret_arr)                      &
+!$OMP PARALLEL DEFAULT(NONE) SHARED(shared1,test_ret_arr,team_size)            &
 !$OMP PRIVATE(tid)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$OMP BARRIER
 
 !$ tid = omp_get_thread_num() + 1
-CALL c_test_barrier(test_ret_arr(tid),shared1)
+IF (team_size >= max_threads) CALL c_test_barrier(test_ret_arr(tid),shared1)
 
 !$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, max_threads)
 
 test_ret = test_ret_arr(1)
 !$ test_ret = ALL(test_ret_arr)
 
-CALL assert_true(test_ret, "Barrier test fails!")
+IF (team_size >= max_threads) CALL assert_true(test_ret, "Barrier test fails!")
 
 END SUBROUTINE test_barrier
 
@@ -1176,6 +1202,7 @@ LOGICAL(KIND=C_BOOL) :: test_ret
 INTEGER(KIND=C_INT64_T) :: numthreads
 
 !$ INTEGER :: i
+!$ INTEGER :: team_size
 
 numthreads = -1
 
@@ -1197,14 +1224,22 @@ CALL assert_true(test_ret, "Thread count not one outside parallel region")
 
 
 !$ CALL omp_set_num_threads(3)
-!$OMP PARALLEL DO SCHEDULE(static, 1) DEFAULT(NONE) PRIVATE(numthreads, i)     &
+!$OMP PARALLEL DEFAULT(NONE) SHARED(team_size) PRIVATE(numthreads, i)         &
 !$OMP REDUCTION(.AND.:test_ret)
+!$OMP MASTER
+!$ team_size = omp_get_num_threads()
+!$OMP END MASTER
+!$OMP DO SCHEDULE(static, 1)
 !$ DO i=0,2
-!$ CALL c_test_numthreads(test_ret,numthreads)
-!$ IF (numthreads/=3) test_ret = .FALSE.
-!$ IF (numthreads/=omp_get_num_threads()) test_ret = .FALSE.
+!$ IF (omp_get_num_threads() >= 3) THEN
+!$   CALL c_test_numthreads(test_ret,numthreads)
+!$   IF (numthreads/=3) test_ret = .FALSE.
+!$   IF (numthreads/=omp_get_num_threads()) test_ret = .FALSE.
+!$ END IF
 !$ END DO
-!$OMP END PARALLEL DO
+!$OMP END DO
+!$OMP END PARALLEL
+!$ CALL assert_team_size(team_size, 3)
 !$ CALL assert_true(test_ret, "Thread count not consistent across threads" //  &
 !$                            " in parallel region")
 
